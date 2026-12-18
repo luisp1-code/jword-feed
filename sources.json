@@ -1,0 +1,10 @@
+{
+  "remotive": true,
+  "greenhouse": [
+    "stripe", "airbnb", "dropbox", "cloudflare", "mongodb", "twilio", "okta", "figma",
+    "duolingo", "reddit", "pinterest", "gitlab", "faire", "applyboard", "hootsuite",
+    "thinkific", "dialpad", "benevity"
+  ],
+  "lever": ["palantir", "nuvei"],
+  "ashby": ["ramp", "notion", "wealthsimple", "1password", "openai"]
+}
