@@ -2,9 +2,15 @@ name: Update jobs feed
 on:
   schedule:
     - cron: "17 */6 * * *"   # every 6 hours
-  workflow_dispatch: {}       # lets you run it by hand
+  workflow_dispatch:
+    inputs:
+      adzuna_calls:
+        description: "Adzuna calls to use this run (the first run can use 30)"
+        default: "8"
 permissions:
   contents: write
+concurrency:
+  group: feed
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -14,10 +20,14 @@ jobs:
         with:
           python-version: "3.12"
       - run: python ingest.py
+        env:
+          ADZUNA_ID: ${{ secrets.ADZUNA_ID }}
+          ADZUNA_KEY: ${{ secrets.ADZUNA_KEY }}
+          ADZUNA_CALLS: ${{ github.event.inputs.adzuna_calls || '8' }}
       - name: Commit the new feed
         run: |
-          git config user.name "jword-feed"
           git config user.email "jword-feed@users.noreply.github.com"
+          git config user.name "jword-feed"
           git add data/jobs.json
           git diff --staged --quiet || git commit -m "Update jobs feed"
           git push
