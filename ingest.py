@@ -4,10 +4,11 @@
 Sources (all public, documented, no API key):
   - Greenhouse, Lever and Ashby public job-board APIs (companies you list in sources.json)
   - Remotive's free remote-jobs API (credit shown in the app as the source)
+  - Adzuna (needs free keys in GitHub Secrets): broad, all-industry, all-city coverage
 Only Canadian (or Canada-remote) jobs are kept. Run it on a schedule; the app
 downloads the one finished file, so users never touch these APIs.
 """
-import json, re, time, html, urllib.request, urllib.error
+import json, os, re, time, html, urllib.parse, urllib.request, urllib.error
 from datetime import datetime, timezone
 
 UA = "JWordFeed/1.0 (job aggregator; polite scheduled fetch)"
@@ -194,34 +195,143 @@ def entries(lst):
         yield (e, e.replace("-", " ").title()) if isinstance(e, str) else (e["token"], e.get("name", e["token"]))
 
 
+
+# ───────────── Adzuna: broad coverage (all industries, all cities) ─────────────
+# Free tier is limited, so each run spends a small budget on a rotating set of
+# (city, category) searches and the results accumulate between runs.
+ADZ_CITIES = ["Edmonton", "Calgary", "Toronto", "Vancouver", "Montréal", "Ottawa", "Winnipeg",
+              "Halifax", "Saskatoon", "Regina", "Victoria", "Mississauga"]
+ADZ_PREFERRED = ["graduate-jobs", "part-time-jobs", "retail-jobs", "hospitality-catering-jobs",
+                 "healthcare-nursing-jobs", "trade-construction-jobs", "logistics-warehouse-jobs",
+                 "customer-services-jobs", "it-jobs", "admin-jobs", "sales-jobs", "engineering-jobs",
+                 "teaching-jobs", "accounting-finance-jobs", "manufacturing-jobs", "energy-oil-gas-jobs"]
+STUDENT_OR = "intern internship co-op coop student apprentice"
+ADZ_BASE = "https://api.adzuna.com/v1/api/jobs/ca"
+
+
+def from_adzuna(r, today):
+    loc = r.get("location") or {}
+    area = loc.get("area") or []
+    title = clean(r.get("title"))
+    desc = clean(r.get("description"))
+    sal = money(r.get("salary_min"), r.get("salary_max"))
+    if sal != "Salary not listed" and str(r.get("salary_is_predicted")) == "1":
+        sal = "~" + sal
+    if not title or not r.get("redirect_url"):
+        return None
+    return {"id": f"Adzuna:{r['id']}", "title": title,
+            "company": (r.get("company") or {}).get("display_name") or "Company",
+            "city": area[-1] if len(area) > 2 else (loc.get("display_name") or ""),
+            "province": area[1] if len(area) > 1 else "",
+            "type": guess_type(title, f"{r.get('contract_time', '')} {r.get('contract_type', '')}"),
+            "mode": guess_mode(title, desc), "salary": sal, "posted": r.get("created", ""),
+            "source": "Adzuna", "url": r["redirect_url"], "description": desc[:350], "seen": today}
+
+
+def adzuna(budget, meta, report):
+    app_id, app_key = os.environ.get("ADZUNA_ID"), os.environ.get("ADZUNA_KEY")
+    if not app_id or not app_key or budget <= 0:
+        report["adzuna"] = "skipped (no keys)" if not (app_id and app_key) else "skipped"
+        return []
+    today = datetime.now(timezone.utc).date().isoformat()
+    auth = {"app_id": app_id, "app_key": app_key}
+    used = 0
+    cats = meta.get("adzuna_cats")
+    if not cats:
+        d = fetch(f"{ADZ_BASE}/categories?" + urllib.parse.urlencode(auth))
+        used += 1
+        tags = [c["tag"] for c in (d or {}).get("results", []) if c.get("tag") != "unknown-jobs"]
+        cats = [t for t in ADZ_PREFERRED if t in tags] or tags
+        meta["adzuna_cats"] = cats
+    combos = [(c, k) for c in ADZ_CITIES for k in ["__student__"] + cats]
+    cursor = meta.get("adzuna_cursor", 0) % max(len(combos), 1)
+    out, fails = [], 0
+    while used < budget and combos and fails < 2:
+        city, kind = combos[cursor]
+        cursor = (cursor + 1) % len(combos)
+        q = {**auth, "results_per_page": "50", "where": city, "distance": "30",
+             "sort_by": "date", "max_days_old": "21"}
+        if kind == "__student__":
+            q["what_or"] = STUDENT_OR
+        else:
+            q["category"] = kind
+        d = fetch(f"{ADZ_BASE}/search/1?" + urllib.parse.urlencode(q))
+        used += 1
+        if d is None:
+            fails += 1
+            continue
+        fails = 0
+        for r in d.get("results", []):
+            j = from_adzuna(r, today)
+            if j:
+                out.append(j)
+        time.sleep(1)
+    meta["adzuna_cursor"] = cursor
+    report["adzuna"] = f"{len(out)} jobs from {used} calls"
+    print("adzuna:", report["adzuna"])
+    return out
+
+
+def load_existing():
+    try:
+        return json.load(open("data/jobs.json", encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def carry_adzuna(existing, fresh_ids):
+    """Keep Adzuna jobs from earlier runs for 21 days after they were last seen."""
+    cutoff = datetime.now(timezone.utc).date().toordinal() - 21
+    keep = []
+    for j in existing.get("jobs", []):
+        if j.get("source") != "Adzuna" or j["id"] in fresh_ids:
+            continue
+        try:
+            if datetime.fromisoformat(j.get("seen", "2000-01-01")).toordinal() >= cutoff:
+                keep.append(j)
+        except ValueError:
+            pass
+    return keep
+
+
+def dedupe(groups):
+    seen, out = set(), []
+    for group in groups:  # earlier groups win (employer pages beat aggregator copies)
+        for j in sorted(group, key=lambda x: x["posted"] or "", reverse=True):
+            k = (j["title"].lower(), j["company"].lower(), j["city"].lower())
+            if k not in seen:
+                seen.add(k)
+                out.append(j)
+    return sorted(out, key=lambda x: x["posted"] or "", reverse=True)
+
+
 def main():
     cfg = json.load(open("sources.json", encoding="utf-8"))
-    jobs, report = [], {}
+    ats, report = [], {}
     for kind, fn in (("greenhouse", greenhouse), ("lever", lever), ("ashby", ashby)):
         for token, name in entries(cfg.get(kind, [])):
             got, ok = fn(token, name)
             report[f"{kind}/{token}"] = len(got) if ok else "not found"
             print(f"{kind}/{token}: {report[f'{kind}/{token}']}")
-            jobs += got
+            ats += got
             time.sleep(0.7)  # be polite
     if cfg.get("remotive", True):
         got, ok = remotive()
         report["remotive"] = len(got) if ok else "failed"
         print("remotive:", report["remotive"])
-        jobs += got
+        ats += got
 
-    seen, unique = set(), []
-    for j in sorted(jobs, key=lambda x: x["posted"] or "", reverse=True):
-        k = (j["title"].lower(), j["company"].lower(), j["city"].lower())
-        if k not in seen:
-            seen.add(k)
-            unique.append(j)
+    existing = load_existing()
+    meta = existing.get("meta", {})
+    fresh = adzuna(int(os.environ.get("ADZUNA_CALLS") or 8), meta, report)
+    adz = fresh + carry_adzuna(existing, {j["id"] for j in fresh})
 
+    unique = dedupe([ats, adz])
     out = {"generated": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-           "count": len(unique), "report": report, "jobs": unique}
+           "count": len(unique), "meta": meta, "report": report, "jobs": unique}
     with open("data/jobs.json", "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"Wrote {len(unique)} Canadian jobs.")
+    print(f"Wrote {len(unique)} Canadian jobs ({len(adz)} from Adzuna).")
 
 
 if __name__ == "__main__":
