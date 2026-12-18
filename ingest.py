@@ -72,7 +72,10 @@ def parse_location(text):
                     break
     canadian = bool(prov) or "canada" in t
     if canadian and not city:
-        city = "Canada (Remote)" if "remote" in t or not prov else PROV.get(prov, "")
+        if "remote" in t:
+            city = "Canada (Remote)"
+        else:
+            city = PROV.get(prov, "Canada") if prov else "Canada"
     return city, prov, canadian
 
 
@@ -162,6 +165,7 @@ def ashby(board, name):
         wt = (j.get("workplaceType") or "").lower()
         mode = {"remote": "remote", "hybrid": "hybrid", "onsite": "onsite"}.get(wt) or ("remote" if j.get("isRemote") else None)
         comp = (j.get("compensation") or {}).get("compensationTierSummary") or "Salary not listed"
+        comp = comp.split(" •")[0].strip() or "Salary not listed"
         rec = make("Ashby", f"{board}:{j.get('id', j.get('jobUrl'))}", j.get("title"), name, locs,
                    j.get("jobUrl") or j.get("applyUrl"), j.get("publishedAt"), j.get("descriptionPlain"),
                    mode=mode, type_hint=j.get("employmentType", ""), salary=comp)
