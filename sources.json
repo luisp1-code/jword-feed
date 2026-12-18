@@ -20,46 +20,28 @@
   "coinbase",
   "robinhood",
   "lyft",
-  "doordash",
   "instacart",
   "asana",
-  "hubspot",
   "squarespace",
   "samsara",
-  "vimeo",
   "gusto",
-  "hashicorp",
   "sofi",
   "mixpanel",
-  "amplitude",
   "affirm",
   "carta",
   "brex",
   "webflow",
-  "grammarly",
-  "clearco",
-  "ecobee",
   "databricks",
   "elastic",
   "discord",
   "datadog",
-  "snyk",
-  "benchling",
   "fivetran",
   "toast",
-  "chime",
-  "remitly",
-  "zendesk",
-  "unity3d"
+  "chime"
  ],
  "lever": [
-  "koho",
-  "league",
-  "borrowell",
   "paytm",
-  "plaid",
-  "spotify",
-  "netflix"
+  "spotify"
  ],
  "ashby": [
   "ramp",
@@ -72,7 +54,6 @@
   "supabase",
   "vercel",
   "posthog",
-  "retool",
   "cohere"
  ]
 }
